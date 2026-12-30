@@ -865,7 +865,7 @@ def test_customizable_schedules_permissions_and_actions(api, monkeypatch):
             "target_type": "ids",
             "target_ids": [win["id"]],
             "task_config": {
-                "run_at": "2026-12-03T10:00",
+                "run_at": "2099-12-03T10:00",
                 "agent_prompt": "检查收件箱并自动回复标准欢迎语",
                 "post_action": "hibernate",
             },

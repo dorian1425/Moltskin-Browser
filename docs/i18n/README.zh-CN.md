@@ -118,7 +118,7 @@ uv pip install --python .venv/bin/python -e . --no-deps
   ```
 
 <details>
-<summary><strong>展开查看 Codex / Cursor 配置与 72 个内置 MCP 工具</strong></summary>
+<summary><strong>展开查看 Codex / Cursor 配置与 74 个内置 MCP 工具</strong></summary>
 
 ```toml
 # OpenAI Codex CLI（~/.codex/config.toml）
@@ -137,7 +137,7 @@ command = "/path/to/Moltskin-Browser/.venv/bin/moltskin-mcp"
 | **代理与 GeoIP（8）** | `parse_proxy_text`、`test_proxy`、`get_direct_ip`、`assign_profile_proxy`、`align_profile_proxy`、`list_proxies`、`create_proxy`、`check_proxy` |
 | **CDP 页面操控（24）** | `list_pages`、`new_page`、`open_or_reuse_tab`、`activate_page`、`close_page`、`navigate_page`、`navigate_history`、`wait_for_page`、`snapshot_page`、`run_browser_steps`、`move_mouse`、`click_page`、`hover_page`、`drag_page`、`scroll_page`、`fill_page`、`press_key`、`handle_dialog`、`upload_file_to_page`、`download_click`、`capture_network_json`、`evaluate_page`、`screenshot_page`、`default_browser_status` |
 | **凭证、社媒、同步器与书签（13）** | `get_profile_totp`、`autofill_profile_login`、`paste_as_human`、`arrange_windows`、`broadcast_windows`、`warmup_profile`、`manage_bookmarks`、`stage_social_media`、`schedule_social_post`、`fanout_social_post`、`batch_schedule_social_posts`、`list_social_calendar`、`run_social_calendar_task` |
-| **登录态、扩展与定时调度（13）** | `get_cookies`、`set_cookies`、`copy_cookies`、`sync_profile_state`、`list_extensions`、`set_profile_extensions`、`list_schedules`、`create_schedule`、`run_schedule`、`list_groups`、`create_group`、`list_tags`、`stats` |
+| **登录态、扩展与定时调度（15）** | `get_cookies`、`set_cookies`、`copy_cookies`、`sync_profile_state`、`list_extensions`、`set_profile_extensions`、`list_schedules`、`create_schedule`、`update_schedule`、`delete_schedule`、`run_schedule`、`list_groups`、`create_group`、`list_tags`、`stats` |
 
 </details>
 

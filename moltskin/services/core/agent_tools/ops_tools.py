@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
-from .. import db, proxy_checker
+from .. import db, proxy_checker, scheduler
 from ..agent_providers import AgentError
-from .common import _is_cloud_llm_active, coerce_bool, coerce_int
+from .common import _is_cloud_llm_active, coerce_bool, coerce_int, resolve_profile_ref
 
 def _tool_list_calendar_posts(args: dict[str, Any]) -> dict[str, Any]:
     from .. import social_ops
@@ -303,37 +304,201 @@ def _tool_ai_window_manage(args: dict[str, Any]) -> dict[str, Any]:
 
 
 
+# Names earlier versions of the tool schema advertised but the scheduler never accepted.
+_SCHEDULE_ACTION_ALIASES = {"check_proxies": "proxy_check"}
+_POST_ACTION_ALIASES = {"keep_open": "keep", "close": "stop"}
+_POST_ACTIONS = ("hibernate", "keep", "stop")
+_MODE_BY_TRIGGER_FIELD = {
+    "run_at": "once",
+    "run_times": "multi_time",
+    "interval_minutes": "interval",
+    "time_of_day": "daily",
+}
+
+
+def _local_now_text() -> str:
+    return datetime.now().astimezone().strftime("%Y-%m-%dT%H:%M")
+
+
+def _schedule_error(exc: Exception) -> AgentError:
+    detail = getattr(exc, "detail", None)
+    msg = str(detail.get("message") or detail) if isinstance(detail, dict) else str(exc)
+    if isinstance(detail, dict) and detail.get("code") in ("INVALID_RUN_AT", "RUN_AT_EXPIRED"):
+        msg += f"；当前本机时间 {_local_now_text()}"
+    return AgentError(msg)
+
+
+def _schedule_fields_from_args(args: dict[str, Any], *, current_mode: str = "") -> dict[str, Any]:
+    """Translate create/update tool arguments into API fields, keeping only what the model supplied."""
+    given = {k: v for k, v in args.items() if v is not None and v != "" and v != []}
+    fields: dict[str, Any] = {}
+    tcfg: dict[str, Any] = {}
+
+    triggers = [f for f in _MODE_BY_TRIGGER_FIELD if f in given]
+    mode = str(given.get("mode") or "").strip()
+    if not mode and triggers:
+        implied = [_MODE_BY_TRIGGER_FIELD[f] for f in triggers]
+        if len(implied) > 1:
+            raise AgentError(f"同时传入了 {'、'.join(triggers)}，请用 mode 指明触发方式")
+        mode = implied[0]
+        if current_mode and mode != current_mode:
+            # Never turn a one-off into a recurring task (or back) just because the wrong time field was used.
+            raise AgentError(f"该任务的触发方式是 {current_mode}，{triggers[0]} 对它不生效；如需改变触发方式，请同时传 mode={mode}")
+    if "run_at" in given and mode != "once":
+        raise AgentError("run_at 只用于单次任务，请设置 mode=once；重复任务请改用 time_of_day / run_times / interval_minutes")
+    if "run_times" in given and mode != "multi_time":
+        raise AgentError("run_times 只用于每日多时段任务，请设置 mode=multi_time")
+    if mode and mode != current_mode:
+        if mode == "multi_time" and "run_times" not in given:
+            raise AgentError("mode=multi_time 需要同时传入 run_times，如 [\"09:00\", \"21:00\"]")
+        fields["mode"] = mode
+
+    if "name" in given:
+        fields["name"] = str(given["name"]).strip()[:80]
+    if "run_at" in given:
+        run_at = scheduler.parse_run_at(given["run_at"])
+        # Minute precision matches the panel's date picker; a malformed value is left for the API to reject.
+        tcfg["run_at"] = run_at.strftime("%Y-%m-%dT%H:%M") if run_at and run_at.tzinfo is None else str(given["run_at"])
+    if "run_times" in given:
+        tcfg["run_times"] = given["run_times"]
+    if "time_of_day" in given:
+        fields["time_of_day"] = str(given["time_of_day"]).strip()
+    if "interval_minutes" in given:
+        fields["interval_minutes"] = coerce_int(given["interval_minutes"], 60, min_val=5, max_val=1440)
+    if "weekdays" in given:
+        raw_days = given["weekdays"] if isinstance(given["weekdays"], list) else [given["weekdays"]]
+        days = [coerce_int(d, 0) for d in raw_days]
+        if any(not 1 <= d <= 7 for d in days):
+            raise AgentError("weekdays 只能是 1–7（1=周一，7=周日）")
+        fields["weekdays"] = days
+    if "post_action" in given:
+        post = str(given["post_action"]).strip()
+        post = _POST_ACTION_ALIASES.get(post, post)
+        if post not in _POST_ACTIONS:
+            raise AgentError(f"不支持的 post_action：{post}（可选 {' / '.join(_POST_ACTIONS)}）")
+        tcfg["post_action"] = post
+    if "agent_prompt" in given:
+        tcfg["agent_prompt"] = str(given["agent_prompt"])
+    if "target_ids" in given:
+        raw_ids = given["target_ids"] if isinstance(given["target_ids"], list) else [given["target_ids"]]
+        ids = list(dict.fromkeys(resolve_profile_ref(x) for x in raw_ids))
+        with db.session() as conn:
+            marks = ",".join("?" for _ in ids)
+            known = {str(r["id"]) for r in conn.execute(f"SELECT id FROM profiles WHERE id IN ({marks})", ids)}
+        missing = [x for x in ids if x not in known]
+        if missing:
+            raise AgentError(f"找不到目标窗口：{'、'.join(missing)}（可先调用 list_profiles 查询）")
+        fields["target_type"] = "ids"
+        fields["target_ids"] = ids
+    if tcfg:
+        fields["task_config"] = tcfg
+    return fields
+
+
+def _schedule_trigger_text(sch: dict[str, Any]) -> str:
+    cfg = sch["task_config"]
+    if sch["mode"] == "once":
+        return f"单次 {cfg['run_at'].replace('T', ' ')}" if cfg["run_at"] else "单次，未设置时间，不会执行"
+    if sch["mode"] == "interval":
+        return f"每 {sch['interval_minutes']} 分钟"
+    times = "、".join(cfg["run_times"]) if sch["mode"] == "multi_time" and cfg["run_times"] else sch["time_of_day"]
+    days = sch["weekdays"]
+    return f"每天 {times}" if len(days) == 7 else f"每周{'、'.join('一二三四五六日'[d - 1 : d] for d in days)} {times}"
+
+
+def _schedule_brief(sch: dict[str, Any]) -> dict[str, Any]:
+    """Model-facing view: enough to pick and edit a schedule, without webhook URLs or form text."""
+    cfg = sch["task_config"]
+    return {
+        "schedule_id": sch["id"],
+        "name": sch["name"],
+        "action": sch["action"],
+        "mode": sch["mode"],
+        "trigger": _schedule_trigger_text(sch),
+        "target_type": sch["target_type"],
+        "target_ids": sch["target_ids"],
+        "agent_prompt": cfg["agent_prompt"],
+        "post_action": cfg["post_action"],
+        "enabled": sch["enabled"],
+        "running": sch["running"],
+        "next_run_at": sch["next_run_at"],
+        "last_run_at": sch["last_run_at"],
+        "last_result": str((sch["last_result"] or {}).get("summary") or ""),
+    }
+
+
 def _tool_create_recurring_schedule(args: dict[str, Any]) -> dict[str, Any]:
     from ...routers import schedules as sch_router
 
-    name = str(args.get("name") or "").strip()
     act = str(args.get("action") or "warmup").strip()
-    mode = str(args.get("mode") or "daily").strip()
-    target_ids = [str(x).strip() for x in (args.get("target_ids") or []) if str(x).strip()]
-    tcfg: dict[str, Any] = {"post_action": str(args.get("post_action") or "hibernate")}
+    act = _SCHEDULE_ACTION_ALIASES.get(act, act)
+    fields = _schedule_fields_from_args(args)
     if act == "ai_agent":
-        tcfg["agent_prompt"] = str(args.get("agent_prompt") or name)
+        fields.setdefault("task_config", {}).setdefault("agent_prompt", fields.get("name", ""))
     try:
-        payload = sch_router.ScheduleCreate(
-            name=name,
-            action=act,
-            mode=mode,
-            time_of_day=str(args.get("time_of_day") or "09:00"),
-            interval_minutes=coerce_int(args.get("interval_minutes"), 60, min_val=5, max_val=1440),
-            target_type="ids" if target_ids else "all",
-            target_ids=target_ids,
-            task_config=tcfg,
-        )
-        created = sch_router.create_schedule_record(payload)
+        created = sch_router.create_schedule_record(sch_router.ScheduleCreate(**{"name": "", **fields, "action": act}))
     except Exception as exc:  # noqa: BLE001
-        raise AgentError(str(exc)) from exc
+        raise _schedule_error(exc) from exc
     return {
         "result": created,
-        "summary": f"已创建定时任务「{created['name']}」（{created['mode']} · {created['action']}）",
+        "summary": f"已创建定时任务「{created['name']}」（{_schedule_trigger_text(created)} · {created['action']}）",
         "preview_image": None,
         "card": None,
     }
 
+
+def _tool_list_schedules(args: dict[str, Any]) -> dict[str, Any]:
+    from ...routers import schedules as sch_router
+
+    status = str(args.get("status") or "all").strip().lower()
+    rows = sch_router.list_schedule_records()
+    if status in ("enabled", "paused"):
+        rows = [r for r in rows if r["enabled"] == (status == "enabled")]
+    return {
+        "result": {"now": _local_now_text(), "count": len(rows), "schedules": [_schedule_brief(r) for r in rows]},
+        "summary": f"查询到 {len(rows)} 个定时任务",
+        "preview_image": None,
+        "card": None,
+    }
+
+
+def _tool_manage_schedule(args: dict[str, Any]) -> dict[str, Any]:
+    from ...routers import schedules as sch_router
+
+    act = str(args.get("action") or "").strip().lower()
+    sid = str(args.get("schedule_id") or "").strip()
+    if act not in ("update", "pause", "resume", "delete"):
+        raise AgentError(f"不支持的定时任务操作：{act}")
+    if not sid:
+        raise AgentError("该操作需要提供 schedule_id（可先调用 list_schedules 查询）")
+    current = next((r for r in sch_router.list_schedule_records() if r["id"] == sid), None)
+    if current is None:
+        raise AgentError("定时任务不存在（可先调用 list_schedules 查询）")
+
+    if act == "update":
+        fields = _schedule_fields_from_args(
+            {k: v for k, v in args.items() if k not in ("action", "schedule_id")}, current_mode=current["mode"]
+        )
+        if not fields:
+            raise AgentError("没有要修改的内容，请至少传入一个新值")
+    else:
+        fields = {"enabled": act == "resume"}
+    try:
+        if act == "delete":
+            deleted = sch_router.delete_schedule_record(sid, version=current["version"])
+            return {"result": deleted, "summary": f"已删除定时任务「{current['name']}」", "preview_image": None, "card": None}
+        row = sch_router.update_schedule_record(
+            sid, sch_router.ScheduleUpdate(**fields, version=current["version"])
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise _schedule_error(exc) from exc
+    if act == "update":
+        summary = f"已更新定时任务「{row['name']}」（{_schedule_trigger_text(row)}）"
+        if not row["enabled"]:
+            summary += "；任务目前是暂停状态，恢复后才会执行"
+    else:
+        summary = f"已{'恢复' if act == 'resume' else '暂停'}定时任务「{row['name']}」"
+    return {"result": _schedule_brief(row), "summary": summary, "preview_image": None, "card": None}
 
 
 def _tool_export_data_table(args: dict[str, Any]) -> dict[str, Any]:
@@ -379,5 +544,7 @@ HANDLERS = {
     "check_proxy_purity": _tool_check_proxy_purity,
     "ai_window_manage": _tool_ai_window_manage,
     "create_recurring_schedule": _tool_create_recurring_schedule,
+    "list_schedules": _tool_list_schedules,
+    "manage_schedule": _tool_manage_schedule,
     "export_data_table": _tool_export_data_table,
 }

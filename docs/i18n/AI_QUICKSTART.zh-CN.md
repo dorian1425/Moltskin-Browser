@@ -187,4 +187,4 @@ moltskin-browser social fanout --profiles "xhs-01,xhs-02" --title "新品发布"
 
 - **批处理原语与 `@N` 定位器手册**：[`skills/moltskin-browser/SKILL.md`](../../skills/moltskin-browser/SKILL.md)（或终端执行 `moltskin-browser help`）
 - **CLI 全命令参考（15 个子命令 + 11 大平台采集器）**：[`docs/i18n/cli-reference.zh-CN.md`](cli-reference.zh-CN.md)
-- **REST API 与 72 个内置 MCP 工具字典**：[`docs/API.md`](../API.md)
+- **REST API 与 74 个内置 MCP 工具字典**：[`docs/API.md`](../API.md)

@@ -122,7 +122,7 @@ def test_delete_schedule_returns_404_when_missing_and_409_when_running(api):
     assert api.delete("/api/v1/schedules/sch_does_not_exist").status_code == 404
     created = api.post(
         "/api/v1/schedules",
-        json={"name": "s1", "mode": "once", "action": "launch", "run_at": "2099-01-01T00:00", "target_type": "all"},
+        json={"name": "s1", "mode": "once", "action": "launch", "task_config": {"run_at": "2099-01-01T00:00"}, "target_type": "all"},
     ).raise_for_status().json()["data"]
     sid = created["id"]
     with db.session() as conn:

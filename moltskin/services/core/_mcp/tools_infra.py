@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from .transport import (
+    _DESTRUCTIVE,
     _RO,
     _WRITE_LOCAL,
     ToolError,
@@ -199,8 +200,20 @@ def set_profile_extensions(profile_id: str, extension_ids: list[str]) -> dict[st
 
 @mcp.tool()
 def list_schedules() -> list[dict[str, Any]]:
-    """List scheduled launch/stop tasks."""
+    """List scheduled tasks with `id`, trigger, targets, `enabled`, `next_run_at` and last result."""
     return _mcp_facade_attr("_request", _request)("GET", "/schedules")
+
+
+def _schedule_mode(mode: str, run_at: str, run_times: list[str] | None) -> str:
+    """`run_at` / `run_times` only work in their own mode, so supplying one selects it."""
+    return mode or ("once" if run_at else "multi_time" if run_times else "")
+
+
+def _schedule_task_config(
+    run_at: str, run_times: list[str] | None, agent_prompt: str, post_action: str
+) -> dict[str, Any]:
+    supplied = {"run_at": run_at, "run_times": run_times, "agent_prompt": agent_prompt, "post_action": post_action}
+    return {k: v for k, v in supplied.items() if v}
 
 
 @mcp.tool()
@@ -211,8 +224,20 @@ def create_schedule(
     weekdays: list[int] | None = None,
     target_type: str = "all",
     target_ids: list[str] | None = None,
+    mode: Literal["", "daily", "multi_time", "interval", "once"] = "",
+    run_at: str = "",
+    run_times: list[str] | None = None,
+    interval_minutes: int = 60,
+    agent_prompt: str = "",
+    post_action: Literal["", "hibernate", "keep", "stop"] = "",
 ) -> dict[str, Any]:
-    """Create a daily task. action: launch|stop; target_type: all|group|ids."""
+    """Create a scheduled task.
+
+    - `action`: launch|stop|hibernate|warmup|proxy_check|ai_agent (`ai_agent` needs `agent_prompt` and an admin token).
+    - `mode`: `daily` (`time_of_day`), `multi_time` (`run_times`, e.g. `["09:00", "21:00"]`), `interval`
+      (`interval_minutes`), or `once` (`run_at`, future local time `YYYY-MM-DDTHH:MM`).
+    - `target_type`: all|group|ids. External agents must use `ids`.
+    """
     return _mcp_facade_attr("_request", _request)(
         "POST",
         "/schedules",
@@ -223,8 +248,52 @@ def create_schedule(
             "weekdays": weekdays or [1, 2, 3, 4, 5, 6, 7],
             "target_type": target_type,
             "target_ids": target_ids or [],
+            "mode": _schedule_mode(mode, run_at, run_times) or "daily",
+            "interval_minutes": interval_minutes,
+            "task_config": _schedule_task_config(run_at, run_times, agent_prompt, post_action),
         },
     )
+
+
+@mcp.tool()
+def update_schedule(
+    schedule_id: str,
+    enabled: bool | None = None,
+    name: str = "",
+    mode: Literal["", "daily", "multi_time", "interval", "once"] = "",
+    run_at: str = "",
+    time_of_day: str = "",
+    run_times: list[str] | None = None,
+    weekdays: list[int] | None = None,
+    interval_minutes: int | None = None,
+    target_ids: list[str] | None = None,
+    agent_prompt: str = "",
+    post_action: Literal["", "hibernate", "keep", "stop"] = "",
+) -> dict[str, Any]:
+    """Edit, pause (`enabled=False`) or resume (`enabled=True`) a scheduled task; omitted fields stay unchanged.
+
+    To run a finished `once` task again, pass a new `run_at` together with `enabled=True`.
+    """
+    fields: dict[str, Any] = {
+        "name": name,
+        "mode": _schedule_mode(mode, run_at, run_times),
+        "time_of_day": time_of_day,
+        "weekdays": weekdays,
+        "interval_minutes": interval_minutes,
+        "task_config": _schedule_task_config(run_at, run_times, agent_prompt, post_action),
+    }
+    payload = {k: v for k, v in fields.items() if v}
+    if target_ids:
+        payload.update(target_type="ids", target_ids=target_ids)
+    if enabled is not None:
+        payload["enabled"] = enabled
+    return _mcp_facade_attr("_request", _request)("PATCH", f"/schedules/{schedule_id}", json=payload)
+
+
+@mcp.tool(annotations=_DESTRUCTIVE)
+def delete_schedule(schedule_id: str) -> dict[str, Any]:
+    """Permanently delete a scheduled task. Use `update_schedule(enabled=False)` to pause it instead."""
+    return _mcp_facade_attr("_request", _request)("DELETE", f"/schedules/{schedule_id}")
 
 
 @mcp.tool()

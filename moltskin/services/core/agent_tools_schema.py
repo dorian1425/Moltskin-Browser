@@ -17,6 +17,7 @@ READ_ONLY_TOOLS = frozenset(
         "export_data_table",
         "create_profile",
         "list_calendar_posts",
+        "list_schedules",
         "check_proxy_purity",
         "ai_accounts_list",
         "ai_web_dashboard",
@@ -47,6 +48,28 @@ _SNAPSHOT_READ_PARAMETERS = {
         "enum": ["all", "viewport"],
         "description": "可选：默认 all；传 viewport 时先按当前可视视口过滤交互控件，再应用元素上限。",
     },
+}
+
+_SCHEDULE_TRIGGER_PARAMETERS = {
+    "mode": {
+        "type": "string",
+        "enum": ["daily", "multi_time", "interval", "once"],
+        "description": "触发方式：daily=每天一个时间，multi_time=每天多个时间，interval=固定间隔，once=指定日期只执行一次",
+    },
+    "run_at": {"type": "string", "description": "once 必填：执行日期和时间（按本机时间），格式 YYYY-MM-DDTHH:MM，必须晚于当前时间"},
+    "time_of_day": {"type": "string", "description": "daily 触发时间 HH:MM（如 09:00）"},
+    "run_times": {"type": "array", "items": {"type": "string"}, "maxItems": 8, "description": "multi_time 的多个触发时间，如 [\"09:00\", \"21:00\"]"},
+    "weekdays": {
+        "type": "array",
+        "items": {"type": "integer", "minimum": 1, "maximum": 7},
+        "description": "可选：daily / multi_time 只在这些星期执行（1=周一，7=周日，默认每天）",
+    },
+    "interval_minutes": {"type": "integer", "minimum": 5, "maximum": 1440, "description": "interval 触发间隔分钟数"},
+}
+_SCHEDULE_POST_ACTION_SCHEMA = {
+    "type": "string",
+    "enum": ["hibernate", "keep", "stop"],
+    "description": "action=ai_agent 执行完后如何处理由任务自动打开的窗口：hibernate=休眠省内存（默认），keep=保持打开，stop=关闭",
 }
 
 AGENT_TOOLS: list[dict[str, Any]] = [
@@ -808,20 +831,51 @@ AGENT_TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "create_recurring_schedule",
-            "description": "在「定时任务」模块创建一条自动定时调度（支持每日/多时段/固定间隔/单次，可执行养号、AI 指令、启动、休眠、关闭或代理批量检测）。",
+            "description": "在「定时任务」模块创建一条自动定时调度（支持每日/每日多时段/固定间隔/指定日期单次，可执行养号、AI 指令、启动、休眠、关闭或代理批量检测）。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "description": "定时任务名称，如「每日早9点美区号养号」"},
-                    "action": {"type": "string", "enum": ["warmup", "ai_agent", "launch", "hibernate", "stop", "check_proxies"], "description": "执行动作类型"},
-                    "mode": {"type": "string", "enum": ["daily", "interval", "once"], "description": "触发周期（默认 daily）"},
-                    "time_of_day": {"type": "string", "description": "daily 触发时间 HH:MM（如 09:00）"},
-                    "interval_minutes": {"type": "integer", "minimum": 5, "maximum": 1440, "description": "interval 触发间隔分钟数"},
+                    "action": {"type": "string", "enum": ["warmup", "ai_agent", "launch", "hibernate", "stop", "proxy_check"], "description": "执行动作类型"},
+                    **_SCHEDULE_TRIGGER_PARAMETERS,
                     "target_ids": {"type": "array", "items": {"type": "string"}, "description": "目标窗口 ID 列表（不填则作用于全部窗口）"},
                     "agent_prompt": {"type": "string", "description": "action=ai_agent 时让 AI 定时执行的自然语言指令"},
-                    "post_action": {"type": "string", "enum": ["hibernate", "keep_open", "close"], "description": "执行完毕后窗口处理方式（默认 hibernate 省内存）"},
+                    "post_action": _SCHEDULE_POST_ACTION_SCHEMA,
                 },
                 "required": ["name", "action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_schedules",
+            "description": "查看「定时任务」模块里的已有任务（返回 schedule_id、触发方式、目标窗口、是否启用、下次与上次执行情况），并返回当前本机时间 now。修改、暂停、恢复或删除任务前先调用它获取 schedule_id。发帖排期请用 list_calendar_posts。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "status": {"type": "string", "enum": ["all", "enabled", "paused"], "description": "可选：按启用状态筛选（默认 all）"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "manage_schedule",
+            "description": "管理「定时任务」模块里的已有任务：修改（update，只传要改的字段）、暂停（pause）、恢复（resume）或删除（delete）。已执行过的单次任务要再次执行，先 update 新的 run_at，再 resume。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["update", "pause", "resume", "delete"]},
+                    "schedule_id": {"type": "string", "description": "定时任务 ID（先调用 list_schedules 获取）"},
+                    "name": {"type": "string", "description": "update 时新的任务名称"},
+                    **_SCHEDULE_TRIGGER_PARAMETERS,
+                    "target_ids": {"type": "array", "items": {"type": "string"}, "description": "update 时新的目标窗口 ID 列表"},
+                    "agent_prompt": {"type": "string", "description": "update 时新的 AI 指令"},
+                    "post_action": _SCHEDULE_POST_ACTION_SCHEMA,
+                },
+                "required": ["action", "schedule_id"],
             },
         },
     },

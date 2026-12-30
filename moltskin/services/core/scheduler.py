@@ -24,6 +24,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 from typing import Any, Callable
@@ -37,6 +38,7 @@ _log = logging.getLogger(__name__)
 
 CHECK_INTERVAL = 20  # 秒
 GRACE_MINUTES = 10  # 服务重启后，错过不久的任务仍然补跑
+ONCE_GRACE_MINUTES = 30  # A one-off gets a single chance, so its catch-up window is wider
 
 SCHEDULE_ACTIONS = (
     "launch",
@@ -154,6 +156,18 @@ def normalize_task_config(raw: Any, action: str = "launch") -> dict[str, Any]:
         "fill_text": str(d.get("fill_text") or "")[:1000],
         "extract_selector": str(d.get("extract_selector") or "").strip()[:240],
     }
+
+
+def parse_run_at(raw: Any) -> datetime | None:
+    """Parse a `once` trigger (`YYYY-MM-DDTHH:MM`, optional seconds / offset); None when missing or malformed."""
+    text = str(raw or "").strip()
+    # A bare date would silently mean midnight, so the time part is mandatory.
+    if not re.match(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", text):
+        return None
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        return None
 
 
 def _daily_jitter_offset_minutes(schedule_id: str, date_str: str, jitter_minutes: int) -> int:
@@ -329,7 +343,7 @@ def _due_once(
         else:
             dt = dt.astimezone(eff_tz)
         diff_min = (cur - dt).total_seconds() / 60.0
-        return 0.0 <= diff_min <= max(GRACE_MINUTES, 30)
+        return 0.0 <= diff_min <= ONCE_GRACE_MINUTES
     except ValueError:
         return False
 
@@ -1094,6 +1108,31 @@ def next_run(schedule: dict[str, Any], *, now: datetime | None = None) -> str | 
     return cand.isoformat() if cand is not None else None
 
 
+def once_is_pending(schedule: dict[str, Any], *, now: datetime | None = None, fresh: bool = False) -> bool:
+    """Whether a `once` schedule can still fire: it has a window that has not run and is not past the grace period.
+
+    ``fresh`` ignores the run history (new schedule, or one whose trigger was just changed).
+    """
+    cfg = normalize_task_config(schedule.get("task_config"), str(schedule.get("action") or "launch"))
+    cur, _ = _now_in_tz(now, None)
+    # (tz, last_run_at) per independent trigger; None falls back to schedule["last_run_at"].
+    triggers: list[tuple[Any, Any]] = []
+    if _uses_proxy_timezone(schedule, cfg):
+        run_map = {} if fresh else _load_profile_last_runs(str(schedule.get("id") or ""))
+        triggers = [
+            (resolve_tzinfo(profile_timezone_name(prof)), run_map.get(str(prof["id"]), ""))
+            for prof in resolve_profiles(schedule)
+        ]
+    if not triggers:
+        tz_info = resolve_tzinfo(cfg.get("timezone")) if cfg.get("timezone_mode") == "custom" else None
+        triggers = [(tz_info, "" if fresh else None)]
+    for tz_info, last_run in triggers:
+        slot = _next_run_in_tz(schedule, cfg, now=cur, tz=tz_info, last_run_at=last_run)
+        if slot is not None and cur - slot <= timedelta(minutes=ONCE_GRACE_MINUTES):
+            return True
+    return False
+
+
 def start(stop_event: threading.Event) -> threading.Thread:
     thread = threading.Thread(target=loop, args=(stop_event,), name="moltskin-scheduler", daemon=True)
     thread.start()
@@ -1106,6 +1145,8 @@ __all__ = [
     "default_permissions",
     "normalize_permissions",
     "normalize_task_config",
+    "once_is_pending",
+    "parse_run_at",
     "register_action",
     "unregister_action",
     "valid_schedule_actions",

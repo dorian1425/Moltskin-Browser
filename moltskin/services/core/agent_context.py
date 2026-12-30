@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import json
 from typing import Any
 import uuid
@@ -338,6 +339,10 @@ def build_scoped_llm_messages(
 
         if mem_lines:
             ctx_blocks.append("## 各浏览器窗口独立记忆上下文（严格按窗口隔离，请勿跨窗口混用人设）\n" + "\n\n".join(mem_lines))
+
+        # Last, so the minute-level value never invalidates the cached prefix above it.
+        now = datetime.now().astimezone()
+        ctx_blocks.append(f"## 当前本机时间\n{now:%Y-%m-%d %H:%M}（周{'一二三四五六日'[now.weekday()]}）")
 
         system_msg = {"role": "system", "content": "\n\n".join(ctx_blocks)}
 

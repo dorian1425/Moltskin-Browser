@@ -22,6 +22,7 @@ from .common import (
 )
 
 _AT_REF_RE = re.compile(r"^@e?(\d+)$")
+_SCHEDULE_OP_LABELS = {"update": "修改", "pause": "暂停", "resume": "恢复", "delete": "删除"}
 
 
 def _lookup_agent_at_ref_hint(profile_id: str, ref_str: str) -> str:
@@ -84,6 +85,8 @@ def _is_high_impact_or_publish(tool_name: str, args: dict[str, Any]) -> bool:
         "delete",
         "retry",
     ):
+        return True
+    if tool_name == "manage_schedule" and str(args.get("action") or "").strip().lower() != "pause":
         return True
     if tool_name == "autofill_login" and coerce_bool(args.get("submit"), False):
         return True
@@ -190,6 +193,8 @@ def _summarize_gate_chip(tool_name: str, args: dict[str, Any]) -> str:
         return "调整发帖排期"
     if tool_name == "create_recurring_schedule":
         return "创建定时任务"
+    if tool_name == "manage_schedule":
+        return f"{_SCHEDULE_OP_LABELS.get(str(args.get('action') or ''), '管理')}定时任务"
     if tool_name == "read_verification_code":
         return "读取验证码"
     if tool_name == "get_profile_totp":
@@ -290,7 +295,16 @@ def describe_tool_call(tool_name: str, args: dict[str, Any]) -> tuple[str, str, 
     if tool_name == "ai_window_manage":
         return (f"AI 防封窗口 · {args.get('action', '')}", str(args.get("platform") or p_tag or "all"), prof)
     if tool_name == "create_recurring_schedule":
-        return (f"创建定时任务 · {args.get('name', '')}", f"{args.get('action', '')} · {args.get('mode') or 'daily'} {args.get('time_of_day') or ''}".strip(), prof)
+        when = next((args[k] for k in ("run_at", "run_times", "time_of_day", "interval_minutes") if args.get(k)), "")
+        when = "、".join(map(str, when)) if isinstance(when, list) else str(when).replace("T", " ")
+        return (f"创建定时任务 · {args.get('name', '')}", f"{args.get('action', '')} · {args.get('mode') or ('once' if args.get('run_at') else 'daily')} {when}".strip(), prof)
+    if tool_name == "list_schedules":
+        return ("查询定时任务", "", prof)
+    if tool_name == "manage_schedule":
+        sid = str(args.get("schedule_id") or "")
+        with db.session() as conn:
+            row = conn.execute("SELECT name FROM schedules WHERE id=?", (sid,)).fetchone()
+        return (f"{_SCHEDULE_OP_LABELS.get(str(args.get('action') or ''), '管理')}定时任务", row["name"] if row else sid, prof)
     if tool_name == "handle_dialog":
         return (f"处理页面弹窗 · {p_tag}", "确认" if coerce_bool(args.get("accept"), True) else "取消", prof)
     if tool_name == "upload_file":
@@ -398,6 +412,7 @@ _CURATED_DESCRIBE_TOOLS = frozenset(
         "check_proxy_purity",
         "ai_window_manage",
         "create_recurring_schedule",
+        "list_schedules",
         "handle_dialog",
         "upload_file",
         "manage_tab",

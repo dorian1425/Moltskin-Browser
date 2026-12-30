@@ -317,7 +317,7 @@ async function consumeAgentSSE(path, payload, botContainer, opts = {}) {
           if (typeof window.loadAiWebHub === "function") window.loadAiWebHub();
           refresh({ silent: true }).catch(() => {});
         }
-        if (ev.tool === "create_recurring_schedule" && ev.ok && typeof loadSchedules === "function") {
+        if ((ev.tool === "create_recurring_schedule" || ev.tool === "manage_schedule") && ev.ok && typeof loadSchedules === "function") {
           loadSchedules().catch(() => {});
         }
         if (["create_profile", "launch_profile", "batch_launch_profiles", "batch_dispatch_windows", "stop_profile", "assign_profile_proxy", "warmup_profile"].includes(ev.tool)) {

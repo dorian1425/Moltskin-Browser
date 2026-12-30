@@ -101,11 +101,33 @@ def _validate_schedule(fields: dict[str, Any]) -> None:
         raise HTTPException(422, detail={"code": "MISSING_TASK_CONFIG", "message": "请完善定制任务参数"})
 
 
-@router.get("/api/v1/schedules")
-def list_schedules():
+def _validate_once_trigger(schedule: dict[str, Any], *, fresh: bool) -> None:
+    """Reject a `once` schedule that would be saved successfully but never fire."""
+    if scheduler.parse_run_at(schedule["task_config"].get("run_at")) is None:
+        raise HTTPException(
+            422,
+            detail={"code": "INVALID_RUN_AT", "message": "请填写单次任务的执行日期和时间（格式 YYYY-MM-DDTHH:MM）"},
+        )
+    if schedule["enabled"] and not scheduler.once_is_pending(schedule, fresh=fresh):
+        raise HTTPException(
+            422,
+            detail={"code": "RUN_AT_EXPIRED", "message": "单次任务已执行过或时间已过，请设置新的执行时间"},
+        )
+
+
+def _trigger_key(mode: str, cfg: dict[str, Any]) -> tuple[Any, ...]:
+    return (mode, cfg.get("run_at"), cfg.get("timezone_mode"), cfg.get("timezone"))
+
+
+def list_schedule_records() -> list[dict[str, Any]]:
     with db.session() as conn:
         rows = conn.execute("SELECT * FROM schedules ORDER BY time_of_day, created_at").fetchall()
-    return {"data": [_serialize_schedule(row) for row in rows]}
+    return [_serialize_schedule(row) for row in rows]
+
+
+@router.get("/api/v1/schedules")
+def list_schedules():
+    return {"data": list_schedule_records()}
 
 
 def _enforce_schedule_auth(
@@ -175,6 +197,8 @@ def create_schedule_record(payload: ScheduleCreate, *, request: Request | None =
             target_ids=fields.get("target_ids") or [],
             task_config=norm_cfg,
         )
+    if fields["mode"] == "once":
+        _validate_once_trigger({**fields, "id": "", "task_config": norm_cfg}, fresh=True)
     schedule_id = new_id("sch")
     ts = db.now()
     with db.session() as conn:
@@ -211,8 +235,9 @@ def create_schedule(payload: ScheduleCreate, request: Request):
     return {"data": create_schedule_record(payload, request=request)}
 
 
-@router.patch("/api/v1/schedules/{schedule_id}")
-def update_schedule(schedule_id: str, payload: ScheduleUpdate, request: Request):
+def update_schedule_record(
+    schedule_id: str, payload: ScheduleUpdate, *, request: Request | None = None
+) -> dict[str, Any]:
     fields = {k: v for k, v in payload.model_dump().items() if v is not None}
     version = fields.pop("version", None)
     _validate_schedule(fields)
@@ -230,10 +255,19 @@ def update_schedule(schedule_id: str, payload: ScheduleUpdate, request: Request)
         cur_target_ids = json.loads(cur["target_ids"] or "[]") if cur["target_ids"] else []
         eff_target_ids = fields.get("target_ids", cur_target_ids)
         cur_cfg = scheduler.normalize_task_config(cur["task_config"], str(cur["action"]))
+        # PATCH merges: callers may send only the task_config keys they want to change.
         eff_cfg = (
-            scheduler.normalize_task_config(fields["task_config"], eff_action)
+            scheduler.normalize_task_config({**cur_cfg, **fields["task_config"]}, eff_action)
             if "task_config" in fields
             else cur_cfg
+        )
+        # Check the stored target too, so a caller cannot take over a schedule by retargeting it.
+        _enforce_schedule_auth(
+            request,
+            action=str(cur["action"]),
+            target_type=str(cur["target_type"]),
+            target_ids=cur_target_ids,
+            task_config=cur_cfg,
         )
         _enforce_schedule_auth(
             request,
@@ -242,6 +276,27 @@ def update_schedule(schedule_id: str, payload: ScheduleUpdate, request: Request)
             target_ids=eff_target_ids if isinstance(eff_target_ids, list) else [],
             task_config=eff_cfg,
         )
+        eff_mode = str(fields.get("mode") or cur["mode"])
+        eff_enabled = bool(fields.get("enabled", cur["enabled"]))
+        trigger_changed = _trigger_key(eff_mode, eff_cfg) != _trigger_key(str(cur["mode"]), cur_cfg)
+        if eff_mode == "once" and (trigger_changed or (eff_enabled and not cur["enabled"])):
+            _validate_once_trigger(
+                {
+                    "id": schedule_id,
+                    "action": eff_action,
+                    "mode": eff_mode,
+                    "target_type": eff_target_type,
+                    "target_ids": eff_target_ids,
+                    "task_config": eff_cfg,
+                    "last_run_at": cur["last_run_at"],
+                    "enabled": eff_enabled,
+                },
+                fresh=trigger_changed,
+            )
+            if trigger_changed:
+                # A one-off fires only while it has no run history, so a new time must start clean.
+                fields["last_run_at"] = None
+                conn.execute("DELETE FROM schedule_profile_runs WHERE schedule_id=?", (schedule_id,))
         if "weekdays" in fields:
             fields["weekdays"] = json.dumps(sorted(set(fields["weekdays"])))
         if "target_ids" in fields:
@@ -263,21 +318,39 @@ def update_schedule(schedule_id: str, payload: ScheduleUpdate, request: Request)
         if updated.rowcount != 1:
             raise task_state.TaskConflict("定时任务更新失败，请刷新后重试")
         row = conn.execute("SELECT * FROM schedules WHERE id=?", (schedule_id,)).fetchone()
-    return {"data": _serialize_schedule(row)}
+    return _serialize_schedule(row)
 
 
-@router.delete("/api/v1/schedules/{schedule_id}")
-def delete_schedule(schedule_id: str, version: int | None = None):
+@router.patch("/api/v1/schedules/{schedule_id}")
+def update_schedule(schedule_id: str, payload: ScheduleUpdate, request: Request):
+    return {"data": update_schedule_record(schedule_id, payload, request=request)}
+
+
+def delete_schedule_record(
+    schedule_id: str, *, version: int | None = None, request: Request | None = None
+) -> dict[str, Any]:
     with db.session() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        cur = conn.execute("SELECT run_owner, version FROM schedules WHERE id=?", (schedule_id,)).fetchone()
+        cur = conn.execute("SELECT * FROM schedules WHERE id=?", (schedule_id,)).fetchone()
         if cur is None:
             raise HTTPException(404, detail={"code": "SCHEDULE_NOT_FOUND", "message": "定时任务不存在"})
+        _enforce_schedule_auth(
+            request,
+            action=str(cur["action"]),
+            target_type=str(cur["target_type"]),
+            target_ids=json.loads(cur["target_ids"] or "[]"),
+            task_config=scheduler.normalize_task_config(cur["task_config"], str(cur["action"])),
+        )
         if cur["run_owner"] or (version is not None and cur["version"] != version):
             raise task_state.TaskConflict("定时任务正在执行或已发生变化，请刷新后重试")
         conn.execute("DELETE FROM schedules WHERE id=?", (schedule_id,))
     db.log("schedule.delete", schedule_id, {})
-    return {"data": {"id": schedule_id, "deleted": True}}
+    return {"id": schedule_id, "deleted": True}
+
+
+@router.delete("/api/v1/schedules/{schedule_id}")
+def delete_schedule(schedule_id: str, request: Request, version: int | None = None):
+    return {"data": delete_schedule_record(schedule_id, version=version, request=request)}
 
 
 @router.post("/api/v1/schedules/{schedule_id}/run")

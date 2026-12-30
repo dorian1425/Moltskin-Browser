@@ -191,7 +191,7 @@ def test_proxy_timezone_once_schedule_waits_for_all_timezones_before_disabling(m
                     "target_type": "ids",
                     "target_ids": ["pf_jp", "pf_uk"],
                     "task_config": {
-                        "run_at": "2026-12-30T10:00",
+                        "run_at": "2099-12-30T10:00",
                         "timezone_mode": "proxy",
                         "stagger_seconds": 0,
                     },
@@ -204,13 +204,13 @@ def test_proxy_timezone_once_schedule_waits_for_all_timezones_before_disabling(m
             with db.session() as conn:
                 return scheduler.load_schedule(conn.execute("SELECT * FROM schedules WHERE id=?", (sid,)).fetchone())
 
-        # 2026-12-30 01:05 UTC == 10:05 Asia/Tokyo -> Tokyo runs, schedule MUST stay enabled for London!
-        scheduler.run_schedule(_load(), scheduled_only=True, now=datetime(2026, 12, 30, 1, 5, tzinfo=timezone.utc))
+        # 2099-12-30 01:05 UTC == 10:05 Asia/Tokyo -> Tokyo runs, schedule MUST stay enabled for London!
+        scheduler.run_schedule(_load(), scheduled_only=True, now=datetime(2099, 12, 30, 1, 5, tzinfo=timezone.utc))
         assert ran == ["pf_jp"]
         assert _load()["enabled"] == 1
 
-        # 2026-12-30 10:05 UTC == 10:05 Europe/London -> London runs, NOW all targets done -> auto-disabled!
-        scheduler.run_schedule(_load(), scheduled_only=True, now=datetime(2026, 12, 30, 10, 5, tzinfo=timezone.utc))
+        # 2099-12-30 10:05 UTC == 10:05 Europe/London -> London runs, NOW all targets done -> auto-disabled!
+        scheduler.run_schedule(_load(), scheduled_only=True, now=datetime(2099, 12, 30, 10, 5, tzinfo=timezone.utc))
         assert ran == ["pf_jp", "pf_uk"]
         assert _load()["enabled"] == 0
     finally:

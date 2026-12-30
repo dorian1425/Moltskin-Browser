@@ -34,6 +34,7 @@ from moltskin.services.core._mcp.tools_infra import (  # noqa: E402, F401
     create_group,
     create_proxy,
     create_schedule,
+    delete_schedule,
     engine_info,
     get_cookies,
     get_direct_ip,
@@ -48,6 +49,7 @@ from moltskin.services.core._mcp.tools_infra import (  # noqa: E402, F401
     set_profile_extensions,
     stats,
     test_proxy,
+    update_schedule,
 )
 from moltskin.services.core._mcp.tools_pages import (  # noqa: E402, F401
     _mcp_input_payload,

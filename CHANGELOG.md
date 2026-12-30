@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **AI Schedule Management (`Issue #348`)**:
+  - Side Agent `create_recurring_schedule` now supports one-off dates (`run_at`), several daily times (`run_times`) and `weekdays`. Previously `once` was accepted without a date and never fired, `check_proxies` was always rejected, and `keep_open` / `close` fell back to the default.
+  - Added Side Agent `list_schedules` / `manage_schedule` (update, pause, resume, delete) and MCP `update_schedule` / `delete_schedule`; MCP `create_schedule` accepts every trigger mode.
+  - `/api/v1/schedules` rejects `once` tasks whose `run_at` is missing, malformed or already past, and changing `run_at` re-arms a finished one-off. `PATCH` now merges `task_config` instead of replacing it.
+  - Updating or deleting a schedule now applies the same external-agent and token checks as creating one, based on the schedule's current targets.
+
 ## 1.0.21 — 2026-12-30
 
 ### Per-Proxy Pre-Proxy Chaining & UI Redesign, Google IP Geo/CN-Drift Cross-Check, Side Agent Reliability Overhaul, Multi-Platform Warmup, Proxy-Timezone Scheduling & macOS Intel Support (`PRs #205–#316`)
