@@ -194,7 +194,8 @@ def _summarize_gate_chip(tool_name: str, args: dict[str, Any]) -> str:
     if tool_name == "create_recurring_schedule":
         return "创建定时任务"
     if tool_name == "manage_schedule":
-        return f"{_SCHEDULE_OP_LABELS.get(str(args.get('action') or ''), '管理')}定时任务"
+        act_key = str(args.get("action") or "").strip().lower()
+        return f"{_SCHEDULE_OP_LABELS.get(act_key, '管理')}定时任务"
     if tool_name == "read_verification_code":
         return "读取验证码"
     if tool_name == "get_profile_totp":
@@ -302,9 +303,10 @@ def describe_tool_call(tool_name: str, args: dict[str, Any]) -> tuple[str, str, 
         return ("查询定时任务", "", prof)
     if tool_name == "manage_schedule":
         sid = str(args.get("schedule_id") or "")
+        act_key = str(args.get("action") or "").strip().lower()
         with db.session() as conn:
             row = conn.execute("SELECT name FROM schedules WHERE id=?", (sid,)).fetchone()
-        return (f"{_SCHEDULE_OP_LABELS.get(str(args.get('action') or ''), '管理')}定时任务", row["name"] if row else sid, prof)
+        return (f"{_SCHEDULE_OP_LABELS.get(act_key, '管理')}定时任务", row["name"] if row else sid, prof)
     if tool_name == "handle_dialog":
         return (f"处理页面弹窗 · {p_tag}", "确认" if coerce_bool(args.get("accept"), True) else "取消", prof)
     if tool_name == "upload_file":

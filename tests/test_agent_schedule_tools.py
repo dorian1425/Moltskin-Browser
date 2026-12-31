@@ -221,6 +221,7 @@ def test_confirmation_card_names_the_task_and_its_date(windows):
     when = _text(_at(days=1))
     sid = _create(run_at=when)["id"]
     assert describe_tool_call("manage_schedule", {"action": "delete", "schedule_id": sid})[:2] == ("删除定时任务", "任务")
+    assert describe_tool_call("manage_schedule", {"action": " DELETE ", "schedule_id": sid})[:2] == ("删除定时任务", "任务")
     _, detail, _ = describe_tool_call("create_recurring_schedule", {"name": "x", "action": "launch", "run_at": when})
     assert detail == f"launch · once {when.replace('T', ' ')}"
 
@@ -267,6 +268,8 @@ def test_external_agent_cannot_edit_or_delete_schedules_it_could_not_create(api)
     assert api.delete(path, headers=external).status_code == 403
     retarget = {"target_type": "ids", "target_ids": ["pf_a"]}
     assert api.patch(path, headers=external, json=retarget).status_code == 403
+    # Auth must run before 409 conflict checks so unauthorized callers cannot probe running/stale state.
+    assert api.patch(path, headers=external, json={**retarget, "version": 999}).status_code == 403
     assert api.delete(path).status_code == 200
 
 

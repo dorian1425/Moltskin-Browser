@@ -248,8 +248,6 @@ def update_schedule_record(
         cur = conn.execute("SELECT * FROM schedules WHERE id=?", (schedule_id,)).fetchone()
         if cur is None:
             raise HTTPException(404, detail={"code": "SCHEDULE_NOT_FOUND", "message": "定时任务不存在"})
-        if cur["run_owner"] or (version is not None and cur["version"] != version):
-            raise task_state.TaskConflict("定时任务正在执行或已发生变化，请刷新后重试")
         eff_action = str(fields.get("action") or cur["action"])
         eff_target_type = str(fields.get("target_type") or cur["target_type"])
         cur_target_ids = json.loads(cur["target_ids"] or "[]") if cur["target_ids"] else []
@@ -261,7 +259,7 @@ def update_schedule_record(
             if "task_config" in fields
             else cur_cfg
         )
-        # Check the stored target too, so a caller cannot take over a schedule by retargeting it.
+        # Check auth before version/run_owner conflict so unauthorized callers cannot probe schedule state.
         _enforce_schedule_auth(
             request,
             action=str(cur["action"]),
@@ -276,6 +274,8 @@ def update_schedule_record(
             target_ids=eff_target_ids if isinstance(eff_target_ids, list) else [],
             task_config=eff_cfg,
         )
+        if cur["run_owner"] or (version is not None and cur["version"] != version):
+            raise task_state.TaskConflict("定时任务正在执行或已发生变化，请刷新后重试")
         eff_mode = str(fields.get("mode") or cur["mode"])
         eff_enabled = bool(fields.get("enabled", cur["enabled"]))
         trigger_changed = _trigger_key(eff_mode, eff_cfg) != _trigger_key(str(cur["mode"]), cur_cfg)
