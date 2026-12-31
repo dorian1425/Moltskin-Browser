@@ -37,6 +37,11 @@ def panel(data_dir):
         browser.close()
 
 
+def wait_for_startup(panel):
+    """Wait for the last start-up redraw: team sync status loads a second after the page and redraws the table."""
+    panel.wait_for_function("() => !state.loading && !dashboardLoading && 'device_id' in window.__teamSyncStatus")
+
+
 def test_openai_protocol_selector_persists_and_is_scoped_to_provider(panel):
     panel.goto("http://panel.test/#/settings")
     panel.locator('[data-st-tab="ai"]').click()
@@ -1327,7 +1332,7 @@ def test_proxy_inventory_mobile_address_and_actions_fit(proxy_inventory):
 
 
 def test_dashboard_coalesces_idle_reads_and_rejects_stale_refreshes(panel):
-    panel.wait_for_function("() => !state.loading && !dashboardLoading")
+    wait_for_startup(panel)
     result = panel.evaluate("""async () => {
         const profile = await api('/profiles', {method:'POST',body:JSON.stringify({name:'Old name'})});
         await refresh();
@@ -1813,7 +1818,7 @@ def test_profile_table_sequence_and_column_resize(panel):
 
 
 def test_pager_select_and_jump_never_flash_or_corrupt_page(panel):
-    panel.wait_for_function("() => !state.loading && !dashboardLoading")
+    wait_for_startup(panel)
     panel.evaluate("""async () => {
       for (let i = 1; i <= 15; i++) {
         await api("/profiles", { method: "POST", body: JSON.stringify({ name: `Page-${i}` }) });
