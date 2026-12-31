@@ -1079,6 +1079,24 @@ def rotate_master_encryption_key():
     return {"data": result}
 
 
+class SshHostKeyTrustRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    endpoint: str = Field(min_length=1, max_length=600)
+    fingerprint: str = Field(min_length=1, max_length=80)
+
+
+@router.post("/api/v1/security/ssh-host-keys/trust")
+def trust_ssh_host_key(payload: SshHostKeyTrustRequest):
+    """Accept the changed host key of an SSH server after the user compared its fingerprint (admin-only)."""
+    from ..core import ssh_known_hosts
+
+    if not ssh_known_hosts.trust(payload.endpoint, payload.fingerprint):
+        raise HTTPException(
+            409, detail={"code": "SSH_HOST_KEY_STALE", "message": "主机密钥已再次变化或已处理，请重新检测代理"}
+        )
+    return {"data": payload.model_dump()}
+
+
 @router.post("/api/v1/security/reset-key")
 def reset_master_encryption_key(payload: dict[str, Any]):
     """Explicitly reset an unrecoverable master key after user confirmation of ciphertext loss (admin-only)."""

@@ -285,11 +285,11 @@ $("qpTestBtn").onclick = async () => {
           testBody.relay_url = qpRelayUrl;
           testBody.relay_proxy_id = qpRelayNode;
         }
-        res = await api("/proxies/test", { method: "POST", body: JSON.stringify(testBody) });
+        res = await checkProxyApi("/proxies/test", { method: "POST", body: JSON.stringify(testBody) });
       } else {
         const qs = new URLSearchParams({ channel });
         if (quickProxyProfileId) qs.set("exclude_profile_id", quickProxyProfileId);
-        res = await api(`/proxies/${pid}/check?${qs.toString()}`, { method: "POST" });
+        res = await checkProxyApi(`/proxies/${pid}/check?${qs.toString()}`, { method: "POST" });
         await refreshProxies();
         await refresh({ silent: true });
       }
@@ -308,7 +308,7 @@ $("qpTestBtn").onclick = async () => {
       const qpProto = $("qpType").value;
       const qpSshKey = qpProto === "ssh" ? ($("qpSshPrivateKey")?.value || "").trim() : "";
       const qpSshPp = (qpProto === "ssh" && qpSshKey) ? ($("qpSshPassphrase")?.value || "") : "";
-      res = await api("/proxies/test", {
+      res = await checkProxyApi("/proxies/test", {
         method: "POST",
         body: JSON.stringify({
           protocol: qpProto,

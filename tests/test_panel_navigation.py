@@ -1999,3 +1999,50 @@ def test_local_skill_preview_selection_and_chat_shortcut(panel, tmp_path):
     expect(dialog).not_to_be_visible()
     assert panel.evaluate("async () => (await api('/agent/skills')).sources") == []
     assert entry.is_file()
+
+
+def test_changed_ssh_host_key_can_be_reviewed_and_accepted(panel):
+    change = {
+        "endpoint": "203.0.113.10:22",
+        "saved_fingerprint": "SHA256:" + "a" * 43,
+        "fingerprint": "SHA256:" + "b" * 43,
+    }
+    refused = {"status": "failed", "error": "SSH 主机密钥已变更，已拒绝连接", "ssh_host_key_change": change}
+    accepted = []
+
+    def check(route):
+        result = {"status": "ok", "exit_ip": "203.0.113.10", "latency_ms": 20} if accepted else refused
+        route.fulfill(json={"data": result})
+
+    def trust(route):
+        accepted.append(route.request.post_data_json)
+        route.fulfill(json={"data": accepted[-1]})
+
+    proxy = {"name": "vps", "protocol": "ssh", "host": "203.0.113.10", "port": 22, "username": "root", "password": "pw"}
+    panel.evaluate("(body) => api('/proxies', { method: 'POST', body: JSON.stringify(body) })", proxy)
+    panel.route("**/api/v1/proxies/*/check?**", check)
+    panel.route("**/api/v1/security/ssh-host-keys/trust", trust)
+    panel.goto("http://panel.test/#/proxies")
+    panel.reload()
+
+    button, dialog = panel.locator("#proxyRows [data-check]"), panel.locator("#confirmMask")
+    # A late answer must not take over a confirmation that is already open.
+    panel.evaluate("() => { askConfirm({ title: 'other', text: 'other question' }); }")
+    late_check = "(id) => { checkProxyApi(`/proxies/${id}/check?late=1`, { method: 'POST' }); }"
+    with panel.expect_response("**/check?late=1"):
+        panel.evaluate(late_check, button.get_attribute("data-check"))
+    panel.wait_for_timeout(200)
+    expect(dialog).to_contain_text("other question")
+    dialog.locator(".foot [data-close]").click()
+
+    button.click()
+    for value in change.values():
+        expect(dialog).to_contain_text(value)
+    dialog.locator(".foot [data-close]").click()
+    expect(dialog).to_be_hidden()
+    assert accepted == []
+
+    button.click()
+    dialog.locator("#confirmOk").click()
+    expect(panel.locator("#toast")).to_contain_text("203.0.113.10 (20ms)")
+    assert accepted == [{"endpoint": change["endpoint"], "fingerprint": change["fingerprint"]}]
